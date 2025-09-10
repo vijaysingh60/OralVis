@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import axios from 'axios';
+import { getApiUrl } from '../utils/api';
 
 interface User {
   id: string;
@@ -27,7 +28,7 @@ export const useAuth = () => {
   return context;
 };
 
-const API_URL = 'http://localhost:5001';
+const API_URL = getApiUrl();
 
 // Configure axios defaults
 axios.defaults.baseURL = API_URL;

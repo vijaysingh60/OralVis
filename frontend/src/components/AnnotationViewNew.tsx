@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { Save, Download, ArrowLeft } from 'lucide-react';
+import { getFullImageUrl } from '../utils/api';
 import AnnotationCanvas from './AnnotationCanvas';
 import AnnotationTools from './AnnotationTools';
 import ImageNavigation from './ImageNavigation';
@@ -100,7 +101,7 @@ const AnnotationViewNew: React.FC = () => {
 
     const imageUrl = currentImage.startsWith('http') 
       ? currentImage 
-      : `http://localhost:5001${currentImage}`;
+      : getFullImageUrl(currentImage);
 
     const img = new Image();
     img.crossOrigin = 'anonymous';

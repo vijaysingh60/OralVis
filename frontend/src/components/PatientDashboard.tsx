@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { Upload, FileText, Clock, CheckCircle, Download, Image, Plus, X } from 'lucide-react';
 import axios from 'axios';
+import { getFullImageUrl } from '../utils/api';
 
 interface ImageFile {
   url: string;
@@ -130,7 +131,7 @@ const PatientDashboard: React.FC = () => {
 
   const downloadReport = (reportUrl: string, patientId: string) => {
     const link = document.createElement('a');
-    link.href = `http://localhost:5001${reportUrl}`;
+    link.href = getFullImageUrl(reportUrl);
     link.download = `report-${patientId}.pdf`;
     link.click();
   };
@@ -507,7 +508,7 @@ const PatientDashboard: React.FC = () => {
                       {submission.originalImages.map((image, index) => (
                         <div key={index} className="relative">
                           <img
-                            src={`http://localhost:5001${image.url}`}
+                            src={getFullImageUrl(image.url)}
                             alt={`Dental submission ${index + 1}`}
                             className="w-full h-20 sm:h-24 object-cover rounded-md border"
                           />
@@ -521,7 +522,7 @@ const PatientDashboard: React.FC = () => {
                 ) : submission.originalImageUrl ? (
                   <div className="mb-4">
                     <img
-                      src={`http://localhost:5001${submission.originalImageUrl}`}
+                      src={getFullImageUrl(submission.originalImageUrl)}
                       alt="Dental submission"
                       className="w-full h-32 object-cover rounded-md border"
                     />

@@ -48,12 +48,23 @@ project/
    ```
 
 4. **Set up Environment Variables**
+   
+   **Backend Environment:**
    ```bash
    # Copy the example environment file
    cp backend/env.example backend/.env
    
    # Edit backend/.env with your configuration
    nano backend/.env
+   ```
+   
+   **Frontend Environment:**
+   ```bash
+   # Create frontend environment file
+   echo "VITE_API_URL=http://localhost:5001" > frontend/.env
+   
+   # For production, update the URL:
+   # echo "VITE_API_URL=https://your-backend-domain.com" > frontend/.env
    ```
 
 5. **Configure MongoDB**
@@ -213,6 +224,15 @@ MONGODB_URI=mongodb://localhost:27017/oralvis
 JWT_SECRET=your_jwt_secret_here
 JWT_EXPIRES_IN=7d
 NODE_ENV=development
+```
+
+### Frontend (.env)
+```env
+# Backend API URL
+VITE_API_URL=http://localhost:5001
+
+# For production:
+# VITE_API_URL=https://your-backend-domain.com
 ```
 
 ## 🚀 Deployment
