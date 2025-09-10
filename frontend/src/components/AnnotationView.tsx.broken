@@ -1,0 +1,1101 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useParams, useNavigate } from 'react-router-dom';
+import { 
+  Square, 
+  Circle, 
+  Minus, 
+  Edit, 
+  Save, 
+  Download, 
+  ArrowLeft,
+  FileText,
+  User,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
+  RotateCw,
+  Redo2,
+  X,
+  ChevronLeft,
+  ChevronRight
+} from 'lucide-react';
+import axios from 'axios';
+
+interface ImageFile {
+  url: string;
+  filename: string;
+  originalName: string;
+}
+
+interface Submission {
+  _id: string;
+  patientId: string;
+  name: string;
+  email: string;
+  note: string;
+  originalImages?: ImageFile[];
+  annotatedImages?: ImageFile[];
+  originalImageUrl: string;
+  annotatedImageUrl: string;
+  reportUrl: string;
+  status: string;
+  createdAt: string;
+}
+
+const AnnotationView: React.FC = () => {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  
+  const [submission, setSubmission] = useState<Submission | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  
+  // Annotation state
+  const [activeTool, setActiveTool] = useState<'rectangle' | 'circle' | 'line' | 'freehand'>('rectangle');
+  const [activeProblem, setActiveProblem] = useState<'inflamed' | 'malaligned' | 'receded' | 'stains' | 'attrition' | 'crowns'>('stains');
+  const [isDrawing, setIsDrawing] = useState(false);
+  const [startPos, setStartPos] = useState({ x: 0, y: 0 });
+  const [annotations, setAnnotations] = useState<any[]>([]);
+  const [deletedAnnotations, setDeletedAnnotations] = useState<any[]>([]);
+  const [adminNotes, setAdminNotes] = useState('');
+  
+  // Image and canvas state
+  const [currentImageIndex, setCurrentImageIndex] = useState(0);
+  const [scale, setScale] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [imageLoaded, setImageLoaded] = useState(false);
+  const [imageSize, setImageSize] = useState({ width: 0, height: 0 });
+  const [cachedImage, setCachedImage] = useState<HTMLImageElement | null>(null);
+  
+  // Drawing state for smooth freehand drawing
+  const [lastPos, setLastPos] = useState({ x: 0, y: 0 });
+  const [isFreehandDrawing, setIsFreehandDrawing] = useState(false);
+
+  // Fetch submission data
+  const fetchSubmission = async () => {
+    try {
+      const response = await axios.get(`/admin/submissions/${id}`);
+      setSubmission(response.data);
+      if (response.data.annotationData) {
+        setAnnotations(response.data.annotationData);
+      }
+      if (response.data.adminNotes) {
+        setAdminNotes(response.data.adminNotes);
+      }
+    } catch (error) {
+      console.error('Error fetching submission:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Fetch submission on component mount
+  useEffect(() => {
+    if (id) {
+      fetchSubmission();
+    }
+  }, [id]);
+
+  // Problem types and colors (matching the report)
+  const problemTypes = {
+    inflamed: { 
+      name: 'Inflamed / Red gums', 
+      color: '#8B0000', // Dark red/maroon
+      fillColor: 'rgba(139, 0, 0, 0.15)',
+      treatment: 'Scaling'
+    },
+    malaligned: { 
+      name: 'Malaligned', 
+      color: '#FFD700', // Yellow
+      fillColor: 'rgba(255, 215, 0, 0.15)',
+      treatment: 'Braces or Clear Aligner'
+    },
+    receded: { 
+      name: 'Receded gums', 
+      color: '#808080', // Grey
+      fillColor: 'rgba(128, 128, 128, 0.15)',
+      treatment: 'Gum Surgery'
+    },
+    stains: { 
+      name: 'Stains', 
+      color: '#FF0000', // Red
+      fillColor: 'rgba(255, 0, 0, 0.15)',
+      treatment: 'Teeth cleaning and polishing'
+    },
+    attrition: { 
+      name: 'Attrition', 
+      color: '#00BFFF', // Light blue/cyan
+      fillColor: 'rgba(0, 191, 255, 0.15)',
+      treatment: 'Filling/ Night Guard'
+    },
+    crowns: { 
+      name: 'Crowns', 
+      color: '#FF69B4', // Pink/magenta
+      fillColor: 'rgba(255, 105, 180, 0.15)',
+      treatment: 'If the crown is loose or broken, better get it checked. Teeth coloured caps are the best ones.'
+    }
+  };
+
+  // Get current image URL
+  const getCurrentImageUrl = () => {
+    if (!submission) {
+      console.log('No submission available');
+      return '';
+    }
+    
+    console.log('Submission data:', {
+      originalImages: submission.originalImages?.length || 0,
+      originalImageUrl: submission.originalImageUrl,
+      currentImageIndex
+    });
+    
+    if (submission.originalImages && submission.originalImages.length > 0) {
+      const imageUrl = submission.originalImages[currentImageIndex]?.url || submission.originalImages[0].url;
+      console.log('Using originalImages URL:', imageUrl);
+      return imageUrl;
+    }
+    
+    // Fallback to originalImageUrl for backward compatibility
+    const fallbackUrl = submission.originalImageUrl || '';
+    console.log('Using fallback URL:', fallbackUrl);
+    return fallbackUrl;
+  };
+
+  // Get all images for navigation
+  const getAllImages = () => {
+    if (!submission) return [];
+    
+    if (submission.originalImages && submission.originalImages.length > 0) {
+      return submission.originalImages;
+    }
+    return [{ url: submission.originalImageUrl, originalName: 'Image' }];
+  };
+
+  useEffect(() => {
+    fetchSubmission();
+  }, [id]);
+
+  // Setup canvas with proper scaling and centering
+  const setupCanvas = useCallback((clearAnnotations = false) => {
+    const canvas = canvasRef.current;
+    const container = containerRef.current;
+    if (!canvas || !container || !submission) {
+      console.log('Missing requirements:', { canvas: !!canvas, container: !!container, submission: !!submission });
+      return;
+    }
+
+    const imageUrl = getCurrentImageUrl();
+    if (!imageUrl) {
+      console.error('No image URL available');
+      return;
+    }
+
+    console.log('Setting up canvas for image:', imageUrl);
+    setImageLoaded(false);
+
+    // Clear annotations if requested
+    if (clearAnnotations) {
+      console.log('🧹 Clearing annotations for fresh start');
+      setAnnotations([]);
+    }
+
+    const img = new Image();
+    
+    img.onload = () => {
+      console.log('✅ Image loaded successfully:', img.width, 'x', img.height);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        console.error('❌ Could not get 2D context');
+        return;
+      }
+
+      // Calculate container dimensions
+      const containerRect = container.getBoundingClientRect();
+      const containerWidth = containerRect.width - 40; // padding
+      const containerHeight = containerRect.height - 40;
+
+      console.log('Container dimensions:', containerWidth, 'x', containerHeight);
+      console.log('Image dimensions:', img.width, 'x', img.height);
+
+      // Calculate scale to fit image in container while maintaining aspect ratio
+      const scaleX = containerWidth / img.width;
+      const scaleY = containerHeight / img.height;
+      const scale = Math.min(scaleX, scaleY, 1.5); // Allow scaling up to 150% for better visibility
+
+      console.log('Calculated scale:', scale);
+
+      // Set canvas size to scaled image size
+      const scaledWidth = img.width * scale;
+      const scaledHeight = img.height * scale;
+      
+      canvas.width = scaledWidth;
+      canvas.height = scaledHeight;
+
+      console.log('Canvas dimensions set to:', canvas.width, 'x', canvas.height);
+
+      // Store image size for calculations
+      setImageSize({ width: img.width, height: img.height });
+      setScale(scale);
+      setImageLoaded(true);
+      setCachedImage(img); // Cache the image for quick redraws
+
+      // Clear canvas first
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Draw the image
+      ctx.drawImage(img, 0, 0, scaledWidth, scaledHeight);
+
+      console.log('✅ Image drawn to canvas successfully');
+
+      // Only redraw existing annotations if not clearing
+      if (!clearAnnotations) {
+      redrawAnnotations(ctx);
+      }
+    };
+
+    img.onerror = (error) => {
+      console.error('❌ Error loading image:', error);
+      console.error('❌ Image URL:', `http://localhost:5001${imageUrl}`);
+      console.error('❌ Full URL:', `http://localhost:5001${imageUrl}`);
+      setImageLoaded(false);
+    };
+    
+    const fullImageUrl = `http://localhost:5001${imageUrl}`;
+    console.log('🔄 Loading image from URL:', fullImageUrl);
+    img.src = fullImageUrl;
+  }, [submission, currentImageIndex]);
+
+  useEffect(() => {
+    if (submission) {
+      // Small delay to ensure DOM is ready
+      const timer = setTimeout(() => {
+        console.log('🎯 Setting up canvas for submission...');
+        setupCanvas();
+      }, 100);
+      return () => clearTimeout(timer);
+    }
+  }, [submission, setupCanvas]);
+
+  // Watch for canvas ref to become available
+  useEffect(() => {
+    if (submission && canvasRef.current && containerRef.current && !imageLoaded) {
+      console.log('🎯 Canvas ref became available, setting up...');
+      setupCanvas();
+    }
+  }, [submission, imageLoaded, setupCanvas]);
+
+  // Force canvas refresh when container size changes
+  useEffect(() => {
+    const handleResize = () => {
+      if (submission && imageLoaded) {
+        setupCanvas();
+      }
+    };
+
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [submission, imageLoaded, setupCanvas]);
+
+  // Redraw canvas when annotations change
+  useEffect(() => {
+    if (imageLoaded && cachedImage) {
+      fastRedraw();
+    }
+  }, [annotations, imageLoaded, cachedImage]);
+
+  // Fast redraw function using cached image
+  const fastRedraw = () => {
+    const canvas = canvasRef.current;
+    if (!canvas || !cachedImage) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // Clear canvas
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    
+    // Draw cached image
+    ctx.drawImage(cachedImage, 0, 0, canvas.width, canvas.height);
+    
+    // Draw annotations
+    redrawAnnotations(ctx);
+  };
+
+  // Draw a single annotation
+  const drawSingleAnnotation = (ctx: CanvasRenderingContext2D, annotation: any) => {
+    const problemType = annotation.problemType || 'stains';
+    const problem = problemTypes[problemType];
+    
+    ctx.strokeStyle = problem.color;
+    ctx.lineWidth = 3;
+    ctx.fillStyle = problem.fillColor;
+      ctx.beginPath();
+
+      switch (annotation.type) {
+        case 'rectangle':
+          ctx.rect(annotation.x, annotation.y, annotation.width, annotation.height);
+        ctx.fill();
+        ctx.stroke();
+          break;
+        case 'circle':
+        const centerX = annotation.x + annotation.width / 2;
+        const centerY = annotation.y + annotation.height / 2;
+        const radius = Math.abs(annotation.width / 2);
+        ctx.arc(centerX, centerY, radius, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.stroke();
+          break;
+        case 'line':
+          ctx.moveTo(annotation.startX, annotation.startY);
+          ctx.lineTo(annotation.endX, annotation.endY);
+        ctx.stroke();
+          break;
+      case 'freehand':
+        if (annotation.points && annotation.points.length > 0) {
+          ctx.moveTo(annotation.points[0].x, annotation.points[0].y);
+          for (let i = 1; i < annotation.points.length; i++) {
+            ctx.lineTo(annotation.points[i].x, annotation.points[i].y);
+      }
+      ctx.stroke();
+        }
+        break;
+    }
+  };
+
+  const redrawAnnotations = (ctx: CanvasRenderingContext2D) => {
+    annotations.forEach((annotation, index) => {
+      drawSingleAnnotation(ctx, annotation);
+    });
+  };
+
+  const getMousePos = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 0, y: 0 };
+    
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    
+    return {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY
+    };
+  };
+
+  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const pos = getMousePos(e);
+    setStartPos(pos);
+    setLastPos(pos);
+    setIsDrawing(true);
+    
+    if (activeTool === 'freehand') {
+      setIsFreehandDrawing(true);
+      const newAnnotation = {
+        type: 'freehand',
+        problemType: activeProblem,
+        points: [pos]
+      };
+      setAnnotations([...annotations, newAnnotation]);
+      // Clear redo history when new freehand annotation is started
+      setDeletedAnnotations([]);
+    }
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!isDrawing || !canvasRef.current) return;
+
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const currentPos = getMousePos(e);
+    
+    // Clear canvas and redraw image
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    
+    if (submission) {
+      const img = new Image();
+      img.onload = () => {
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        redrawAnnotations(ctx);
+        
+        // Draw current annotation preview
+        if (activeTool !== 'freehand') {
+          const problem = problemTypes[activeProblem];
+          ctx.strokeStyle = problem.color;
+          ctx.lineWidth = 3;
+          ctx.setLineDash([8, 4]);
+          ctx.fillStyle = problem.fillColor;
+        ctx.beginPath();
+
+          switch (activeTool) {
+          case 'rectangle':
+            ctx.rect(startPos.x, startPos.y, currentPos.x - startPos.x, currentPos.y - startPos.y);
+              ctx.fill();
+            break;
+          case 'circle':
+            const radius = Math.sqrt(Math.pow(currentPos.x - startPos.x, 2) + Math.pow(currentPos.y - startPos.y, 2));
+            ctx.arc(startPos.x, startPos.y, radius, 0, 2 * Math.PI);
+              ctx.fill();
+            break;
+          case 'line':
+            ctx.moveTo(startPos.x, startPos.y);
+            ctx.lineTo(currentPos.x, currentPos.y);
+            break;
+        }
+        ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      };
+      img.src = `http://localhost:5001${getCurrentImageUrl()}`;
+    }
+
+    if (activeTool === 'freehand' && isFreehandDrawing) {
+      const newAnnotations = [...annotations];
+      const lastAnnotation = newAnnotations[newAnnotations.length - 1];
+      if (lastAnnotation && lastAnnotation.type === 'freehand') {
+        lastAnnotation.points.push(currentPos);
+        setAnnotations(newAnnotations);
+
+        // Immediately redraw canvas for freehand using fast redraw
+        fastRedraw();
+      }
+    }
+
+    setLastPos(currentPos);
+  };
+
+  const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!isDrawing) return;
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const currentPos = getMousePos(e);
+    
+    if (activeTool !== 'freehand') {
+    const newAnnotation: any = {
+        type: activeTool,
+        problemType: activeProblem,
+      x: startPos.x,
+      y: startPos.y,
+      width: currentPos.x - startPos.x,
+      height: currentPos.y - startPos.y
+    };
+
+      if (activeTool === 'line') {
+      newAnnotation.startX = startPos.x;
+      newAnnotation.startY = startPos.y;
+      newAnnotation.endX = currentPos.x;
+      newAnnotation.endY = currentPos.y;
+    }
+
+      const newAnnotations = [...annotations, newAnnotation];
+      setAnnotations(newAnnotations);
+      // Clear redo history when new annotation is added
+      setDeletedAnnotations([]);
+
+      // Immediately redraw canvas with new annotation using fast redraw
+      fastRedraw();
+    }
+
+    setIsDrawing(false);
+    setIsFreehandDrawing(false);
+  };
+
+  // Zoom functions
+  const zoomIn = () => {
+    setScale(prev => Math.min(prev * 1.2, 3));
+  };
+
+  const zoomOut = () => {
+    setScale(prev => Math.max(prev / 1.2, 0.1));
+  };
+
+  const resetZoom = () => {
+    setScale(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  // Navigation functions
+  const nextImage = () => {
+    const allImages = getAllImages();
+    if (currentImageIndex < allImages.length - 1) {
+      setCurrentImageIndex(prev => prev + 1);
+      setAnnotations([]); // Clear annotations when switching images
+      // Reload canvas with cleared annotations
+      setTimeout(() => setupCanvas(true), 100);
+    }
+  };
+
+  const prevImage = () => {
+    if (currentImageIndex > 0) {
+      setCurrentImageIndex(prev => prev - 1);
+      setAnnotations([]); // Clear annotations when switching images
+      // Reload canvas with cleared annotations
+      setTimeout(() => setupCanvas(true), 100);
+    }
+  };
+
+`  // Undo function
+  const undoAnnotation = () => {
+    if (annotations.length > 0) {
+      const lastAnnotation = annotations[annotations.length - 1];
+      const newAnnotations = annotations.slice(0, -1);
+      const newDeletedAnnotations = [...deletedAnnotations, lastAnnotation];
+      
+      setAnnotations(newAnnotations);
+      setDeletedAnnotations(newDeletedAnnotations);
+      
+      // Use fast redraw with the new annotations
+      setTimeout(() => {
+        const canvas = canvasRef.current;
+        if (!canvas || !cachedImage) return;
+
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+
+        // Clear canvas
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        
+        // Draw cached image
+        ctx.drawImage(cachedImage, 0, 0, canvas.width, canvas.height);
+        
+        // Draw the new annotations (without the undone one)
+        newAnnotations.forEach(annotation => {
+          drawSingleAnnotation(ctx, annotation);
+        });
+      }, 10);
+    }
+  };
+
+  // Redo function
+  const redoAnnotation = () => {
+    if (deletedAnnotations.length > 0) {
+      const lastDeleted = deletedAnnotations[deletedAnnotations.length - 1];
+      const newAnnotations = [...annotations, lastDeleted];
+      const newDeletedAnnotations = deletedAnnotations.slice(0, -1);
+      
+      setAnnotations(newAnnotations);
+      setDeletedAnnotations(newDeletedAnnotations);
+      
+      // Use fast redraw with the new annotations
+      setTimeout(() => {
+        const canvas = canvasRef.current;
+        if (!canvas || !cachedImage) return;
+
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+
+        // Clear canvas
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        
+        // Draw cached image
+        ctx.drawImage(cachedImage, 0, 0, canvas.width, canvas.height);
+        
+        // Draw the new annotations (including the redone one)
+        newAnnotations.forEach(annotation => {
+          drawSingleAnnotation(ctx, annotation);
+        });
+      }, 10);
+    }
+  };
+
+  // Get all images from submission
+  const allImages = getAllImages();
+
+  const saveAnnotation = async () => {
+    if (!canvasRef.current) return;
+
+    setSaving(true);
+    try {
+      const canvas = canvasRef.current;
+      const annotatedImageData = canvas.toDataURL('image/png');
+
+      await axios.post(`/admin/submissions/${id}/annotate`, {
+        annotationData: annotations,
+        annotatedImagesData: [annotatedImageData]
+      });
+
+      fetchSubmission();
+    } catch (error) {
+      console.error('Error saving annotation:', error);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const generateReport = async () => {
+    setGenerating(true);
+    try {
+      await axios.post(`/admin/submissions/${id}/report`, {
+        adminNotes
+      });
+      fetchSubmission();
+    } catch (error) {
+      console.error('Error generating report:', error);
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-purple-600"></div>
+      </div>
+    );
+  }
+
+  if (!submission) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="text-center">
+          <h2 className="text-2xl font-bold text-gray-900 mb-4">Submission not found</h2>
+          <button
+            onClick={() => navigate('/admin')}
+            className="text-purple-600 hover:text-purple-500"
+          >
+            Back to Dashboard
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50">
+      {/* Header */}
+      <div className="bg-white shadow-sm border-b">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between h-auto sm:h-16 py-4 sm:py-0">
+            <div className="flex flex-col sm:flex-row sm:items-center space-y-2 sm:space-y-0 sm:space-x-4 w-full sm:w-auto">
+        <button
+          onClick={() => navigate('/admin')}
+                className="flex items-center space-x-2 text-gray-600 hover:text-gray-900 transition-colors text-sm sm:text-base"
+        >
+                <ArrowLeft className="h-4 w-4 sm:h-5 sm:w-5" />
+          <span>Back to Dashboard</span>
+        </button>
+        
+              <div className="hidden sm:block h-6 w-px bg-gray-300"></div>
+              
+              <h1 className="text-lg sm:text-xl font-semibold text-gray-900">
+          Review Submission - {submission.patientId}
+        </h1>
+      </div>
+
+            {/* Image Navigation */}
+            {allImages.length > 1 && (
+              <div className="flex items-center space-x-2 mt-2 sm:mt-0">
+                <button
+                  onClick={prevImage}
+                  disabled={currentImageIndex === 0}
+                  className="p-2 rounded-md bg-gray-100 hover:bg-gray-200 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                
+                <span className="text-xs sm:text-sm text-gray-600 px-2 sm:px-3">
+                  {currentImageIndex + 1} of {allImages.length}
+                </span>
+                
+                <button
+                  onClick={nextImage}
+                  disabled={currentImageIndex === allImages.length - 1}
+                  className="p-2 rounded-md bg-gray-100 hover:bg-gray-200 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="w-full mx-auto py-4 sm:py-6 px-2 sm:px-4 lg:px-6">
+        <div className="grid grid-cols-1 lg:grid-cols-6 gap-4">
+          {/* Main Annotation Area */}
+          <div className="lg:col-span-4 xl:col-span-5">
+            <div className="bg-white rounded-lg shadow-lg">
+              {/* Toolbar */}
+              <div className="border-b border-gray-200 p-3 sm:p-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+                  <div className="flex flex-wrap gap-2">
+                    {/* Problem Type Selector */}
+                    <div className="flex flex-wrap items-center gap-1 bg-gray-100 rounded-lg p-1">
+                      {Object.entries(problemTypes).map(([key, problem]) => (
+                        <button
+                          key={key}
+                          onClick={() => setActiveProblem(key as any)}
+                          className={`p-1.5 sm:p-2 rounded-md transition-all duration-200 text-xs font-medium ${
+                            activeProblem === key
+                              ? 'text-white shadow-lg transform scale-105'
+                              : 'text-gray-600 hover:bg-gray-200 hover:scale-105'
+                          }`}
+                          style={{
+                            backgroundColor: activeProblem === key ? problem.color : 'transparent',
+                            border: `2px solid ${problem.color}`,
+                            color: activeProblem === key ? 'white' : problem.color
+                          }}
+                          title={`${problem.name} - ${problem.treatment}`}
+                        >
+                          <span className="hidden sm:inline">{problem.name}</span>
+                          <span className="sm:hidden">{problem.name.split(' ')[0]}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Drawing Tools */}
+                    <div className="flex items-center space-x-1 bg-gray-100 rounded-lg p-1">
+                      <button
+                        onClick={() => setActiveTool('rectangle')}
+                        className={`p-2 sm:p-3 rounded-md transition-all duration-200 ${
+                          activeTool === 'rectangle'
+                            ? 'bg-purple-600 text-white shadow-lg transform scale-105'
+                            : 'text-gray-600 hover:bg-gray-200 hover:scale-105'
+                        }`}
+                        title="Rectangle Tool - Click and drag to draw rectangles"
+                      >
+                        <Square className="h-4 w-4 sm:h-5 sm:w-5" />
+                      </button>
+                      
+              <button
+                        onClick={() => setActiveTool('circle')}
+                        className={`p-2 sm:p-3 rounded-md transition-all duration-200 ${
+                          activeTool === 'circle'
+                            ? 'bg-purple-600 text-white shadow-lg transform scale-105'
+                            : 'text-gray-600 hover:bg-gray-200 hover:scale-105'
+                        }`}
+                        title="Circle Tool - Click and drag to draw circles"
+                      >
+                        <Circle className="h-4 w-4 sm:h-5 sm:w-5" />
+              </button>
+              
+              <button
+                        onClick={() => setActiveTool('line')}
+                        className={`p-2 sm:p-3 rounded-md transition-all duration-200 ${
+                          activeTool === 'line'
+                            ? 'bg-purple-600 text-white shadow-lg transform scale-105'
+                            : 'text-gray-600 hover:bg-gray-200 hover:scale-105'
+                        }`}
+                        title="Line Tool - Click and drag to draw lines"
+                      >
+                        <Minus className="h-4 w-4 sm:h-5 sm:w-5" />
+              </button>
+              
+              <button
+                        onClick={() => setActiveTool('freehand')}
+                        className={`p-2 sm:p-3 rounded-md transition-all duration-200 ${
+                          activeTool === 'freehand'
+                            ? 'bg-purple-600 text-white shadow-lg transform scale-105'
+                            : 'text-gray-600 hover:bg-gray-200 hover:scale-105'
+                        }`}
+                        title="Freehand Tool - Click and drag to draw freely"
+                      >
+                        <Edit className="h-4 w-4 sm:h-5 sm:w-5" />
+                      </button>
+                    </div>
+
+                    {/* Zoom Controls */}
+                    <div className="flex items-center space-x-1 bg-gray-100 rounded-lg p-1">
+                      <button
+                        onClick={zoomOut}
+                        className="p-1.5 sm:p-2 rounded-md text-gray-600 hover:bg-gray-200 transition-colors"
+                        title="Zoom Out"
+                      >
+                        <ZoomOut className="h-3 w-3 sm:h-4 sm:w-4" />
+                      </button>
+                      
+                      <span className="px-1 sm:px-2 text-xs sm:text-sm text-gray-600">
+                        {Math.round(scale * 100)}%
+                      </span>
+                      
+                      <button
+                        onClick={zoomIn}
+                        className="p-1.5 sm:p-2 rounded-md text-gray-600 hover:bg-gray-200 transition-colors"
+                        title="Zoom In"
+                      >
+                        <ZoomIn className="h-3 w-3 sm:h-4 sm:w-4" />
+              </button>
+
+              <button
+                        onClick={resetZoom}
+                        className="p-1.5 sm:p-2 rounded-md text-gray-600 hover:bg-gray-200 transition-colors"
+                        title="Reset Zoom"
+                      >
+                        <RotateCcw className="h-3 w-3 sm:h-4 sm:w-4" />
+                      </button>
+                    </div>
+
+                    {/* Undo/Redo */}
+                    <div className="flex items-center space-x-1">
+                      <button
+                        onClick={undoAnnotation}
+                        disabled={annotations.length === 0}
+                        className="p-1.5 sm:p-2 rounded-md bg-gray-100 text-gray-600 hover:bg-gray-200 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                        title="Undo Last Annotation"
+                      >
+                        <RotateCcw className="h-3 w-3 sm:h-4 sm:w-4" />
+                      </button>
+
+                      <button
+                        onClick={redoAnnotation}
+                        disabled={deletedAnnotations.length === 0}
+                        className="p-1.5 sm:p-2 rounded-md bg-gray-100 text-gray-600 hover:bg-gray-200 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                        title="Redo Last Undone Annotation"
+                      >
+                        <Redo2 className="h-3 w-3 sm:h-4 sm:w-4" />
+                      </button>
+                    </div>
+
+                    {/* Debug - Reload Image */}
+                    <button
+                      onClick={() => {
+                        setImageLoaded(false);
+                        setTimeout(() => setupCanvas(true), 100); // Clear annotations on reload
+                      }}
+                      className="p-2 rounded-md bg-blue-100 text-blue-600 hover:bg-blue-200 transition-colors"
+                      title="Reload Image (Clear Annotations)"
+                    >
+                      <RotateCw className="h-4 w-4" />
+                    </button>
+
+                    {/* Debug - Test Image URL */}
+                    <button
+                      onClick={() => {
+                        const url = getCurrentImageUrl();
+                        console.log('Current image URL:', url);
+                        console.log('Full URL:', `http://localhost:5001${url}`);
+                        alert(`Image URL: ${url}\nFull URL: http://localhost:5001${url}`);
+                      }}
+                      className="p-2 rounded-md bg-green-100 text-green-600 hover:bg-green-200 transition-colors"
+                      title="Test Image URL"
+                    >
+                      🔍
+                    </button>
+
+                    {/* Debug - Force Setup */}
+                    <button
+                      onClick={() => {
+                        console.log('Manual setup triggered');
+                        console.log('Canvas ref:', !!canvasRef.current);
+                        console.log('Container ref:', !!containerRef.current);
+                        console.log('Submission:', !!submission);
+                        if (canvasRef.current && containerRef.current && submission) {
+                          setupCanvas();
+                        } else {
+                          alert('Canvas or container not ready yet');
+                        }
+                      }}
+                      className="p-2 rounded-md bg-yellow-100 text-yellow-600 hover:bg-yellow-200 transition-colors"
+                      title="Force Setup Canvas"
+                    >
+                      ⚡
+                    </button>
+
+                    {/* Clear All Annotations */}
+                    <button
+                      onClick={() => {
+                        setAnnotations([]);
+                        setDeletedAnnotations([]); // Clear redo history too
+                        console.log('🧹 Cleared all annotations');
+                        // Redraw canvas without annotations
+                        if (canvasRef.current && imageLoaded) {
+                          const ctx = canvasRef.current.getContext('2d');
+                          if (ctx) {
+                            ctx.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
+                            // Redraw the image
+                            const img = new Image();
+                            img.onload = () => {
+                              ctx.drawImage(img, 0, 0, canvasRef.current!.width, canvasRef.current!.height);
+                            };
+                            img.src = `http://localhost:5001${getCurrentImageUrl()}`;
+                          }
+                        }
+                      }}
+                      className="p-2 rounded-md bg-red-100 text-red-600 hover:bg-red-200 transition-colors"
+                      title="Clear All Annotations"
+                    >
+                      🗑️
+              </button>
+            </div>
+
+                  {/* Action Buttons */}
+                  <div className="flex items-center space-x-2">
+                    <button
+                      onClick={saveAnnotation}
+                      disabled={saving || annotations.length === 0}
+                      className="flex items-center space-x-2 px-3 sm:px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm sm:text-base"
+                    >
+                      <Save className="h-3 w-3 sm:h-4 sm:w-4" />
+                      <span>{saving ? 'Saving...' : 'Save'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Canvas Container */}
+              <div 
+                ref={containerRef}
+                className="relative overflow-auto bg-gray-100"
+                style={{ height: '70vh', minHeight: '500px' }}
+              >
+                <div className="flex items-center justify-center p-2 sm:p-4">
+                  {/* Always render canvas, but show loading overlay when needed */}
+                  <div className="relative w-full">
+              <canvas
+                ref={canvasRef}
+                onMouseDown={handleMouseDown}
+                onMouseMove={handleMouseMove}
+                onMouseUp={handleMouseUp}
+                      className="border border-gray-300 rounded-lg shadow-lg cursor-crosshair w-full"
+                      style={{ 
+                        maxWidth: '100%', 
+                        maxHeight: '100%',
+                        transform: `scale(${scale})`,
+                        transformOrigin: 'center',
+                        display: imageLoaded ? 'block' : 'none'
+                      }}
+                    />
+                    
+                    {/* Loading overlay */}
+                    {!imageLoaded && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center h-48 sm:h-64 space-y-4 bg-gray-50 rounded-lg">
+                        <div className="animate-spin rounded-full h-8 w-8 sm:h-12 sm:w-12 border-b-2 border-purple-600"></div>
+                        <div className="text-center px-4">
+                          <p className="text-gray-600 font-medium text-sm sm:text-base">Loading image...</p>
+                          <p className="text-xs sm:text-sm text-gray-500 mt-1 break-all">
+                            {getCurrentImageUrl() ? `Loading: ${getCurrentImageUrl()}` : 'No image selected'}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+            </div>
+          </div>
+        </div>
+
+              {/* Image Info */}
+              <div className="border-t border-gray-200 p-4 bg-gray-50">
+                <div className="flex items-center justify-between text-sm text-gray-600">
+                  <span>
+                    {allImages[currentImageIndex]?.originalName || `Image ${currentImageIndex + 1}`}
+                  </span>
+                  <div className="text-right">
+                    <div>Canvas: {canvasRef.current?.width || 0} × {canvasRef.current?.height || 0} px</div>
+                    <div className="text-xs text-gray-500">
+                      Original: {imageSize.width} × {imageSize.height} px
+                      {scale !== 1 && ` (${Math.round(scale * 100)}%)`}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Sidebar */}
+          <div className="space-y-4 sm:space-y-6">
+            {/* Patient Details */}
+            <div className="bg-white rounded-lg shadow-lg p-4 sm:p-6">
+              <div className="flex items-center space-x-3 mb-4">
+                <User className="h-4 w-4 sm:h-5 sm:w-5 text-gray-500" />
+                <h2 className="text-base sm:text-lg font-semibold">Patient Details</h2>
+            </div>
+            
+            <div className="space-y-3">
+              <div>
+                <label className="block text-sm font-medium text-gray-500">Name</label>
+                <p className="text-sm text-gray-900">{submission.name}</p>
+              </div>
+              
+              <div>
+                <label className="block text-sm font-medium text-gray-500">Patient ID</label>
+                <p className="text-sm text-gray-900">{submission.patientId}</p>
+              </div>
+              
+              <div>
+                <label className="block text-sm font-medium text-gray-500">Email</label>
+                <p className="text-sm text-gray-900">{submission.email}</p>
+              </div>
+              
+              <div>
+                <label className="block text-sm font-medium text-gray-500">Submitted</label>
+                <p className="text-sm text-gray-900">
+                  {new Date(submission.createdAt).toLocaleString()}
+                </p>
+              </div>
+              
+              {submission.note && (
+                <div>
+                  <label className="block text-sm font-medium text-gray-500">Patient Notes</label>
+                  <p className="text-sm text-gray-900 bg-gray-50 p-2 rounded">{submission.note}</p>
+                </div>
+              )}
+            </div>
+          </div>
+
+            {/* Clinical Notes */}
+            <div className="bg-white rounded-lg shadow-lg p-4 sm:p-6">
+            <div className="flex items-center space-x-3 mb-4">
+                <FileText className="h-4 w-4 sm:h-5 sm:w-5 text-gray-500" />
+                <h2 className="text-base sm:text-lg font-semibold">Clinical Notes</h2>
+            </div>
+            
+            <textarea
+              value={adminNotes}
+              onChange={(e) => setAdminNotes(e.target.value)}
+              placeholder="Add your clinical observations and recommendations..."
+                className="w-full p-2 sm:p-3 border border-gray-300 rounded-md focus:outline-none focus:ring-purple-500 focus:border-purple-500 resize-none text-sm sm:text-base"
+                rows={4}
+            />
+            
+            <button
+              onClick={generateReport}
+              disabled={generating}
+                className="w-full mt-3 sm:mt-4 flex items-center justify-center space-x-2 px-3 sm:px-4 py-2 bg-purple-600 text-white rounded-md hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm sm:text-base"
+            >
+                <Download className="h-3 w-3 sm:h-4 sm:w-4" />
+              <span>{generating ? 'Generating...' : 'Generate PDF Report'}</span>
+            </button>
+
+            {submission.reportUrl && (
+              <a
+                  href={`http://localhost:5001${submission.reportUrl}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full mt-2 flex items-center justify-center space-x-2 px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 transition-colors"
+              >
+                <Download className="h-4 w-4" />
+                <span>Download Report</span>
+              </a>
+            )}
+            </div>
+
+            {/* Annotation Summary */}
+            <div className="bg-white rounded-lg shadow-lg p-4 sm:p-6">
+              <h3 className="text-base sm:text-lg font-semibold mb-4">Annotations</h3>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-gray-600">Total Annotations:</span>
+                  <span className="font-medium">{annotations.length}</span>
+                </div>
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-gray-600">Current Image:</span>
+                  <span className="font-medium">{currentImageIndex + 1} of {allImages.length}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default AnnotationView;
